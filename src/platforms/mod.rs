@@ -19,7 +19,7 @@ mod identity;
 mod instagram;
 mod jd;
 mod maps;
-mod taobao;
+pub(crate) mod taobao;
 mod toutiao;
 pub(crate) mod wechat;
 mod weibo;
@@ -161,16 +161,16 @@ impl Platform {
             Self::Xiaohongshu => xiaohongshu::identity(segments),
             Self::YouTube => youtube::identity(url, segments),
             Self::Toutiao => toutiao::identity(segments),
-            Self::Bilibili => bilibili::identity(segments),
+            Self::Bilibili => bilibili::identity(url, segments),
             Self::Zhihu => zhihu::identity(segments),
             Self::Weibo => weibo::identity(url, segments),
-            Self::Douyin => douyin::identity(segments),
+            Self::Douyin => douyin::identity(url, segments),
             Self::X => x::identity(segments),
             Self::Instagram => instagram::identity(segments),
             Self::Douban => douban::identity(url, segments),
             Self::Amap => amap::identity(url, segments),
             Self::BaiduMaps => baidu_maps::identity(url),
-            Self::Jd => jd::identity(segments),
+            Self::Jd => jd::identity(url, segments),
             Self::Taobao => taobao::identity(url, taobao::TAOBAO_ITEM_PREFIX),
             Self::Tmall => taobao::identity(url, taobao::TMALL_ITEM_PREFIX),
             Self::WeRead => weread::identity(url, segments),

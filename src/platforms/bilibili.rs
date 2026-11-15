@@ -14,20 +14,59 @@ use crate::{
     text::{clean_original_text, clean_text},
 };
 
+use super::identity::{id_after, query_value};
+
 const REFERER: &str = "https://www.bilibili.com/";
 /// Subtitle languages in order of preference.
 const SUBTITLE_LANGUAGES: &[&str] = &["zh-Hans", "zh-CN", "zh-Hant", "zh-TW", "en"];
 
-pub(super) fn identity(segments: &[&str]) -> Option<(String, String)> {
-    segments
-        .iter()
-        .find(|value| value.starts_with("BV") || value.starts_with("av"))
-        .map(|id| {
-            (
-                (*id).to_string(),
-                format!("https://www.bilibili.com/video/{id}/"),
-            )
-        })
+/// Videos (`/video/BV…`, `/video/av123`), with the part number kept for
+/// multi-part videos; 番剧 episodes (`/bangumi/play/ep…`, `ss…`); and
+/// 动态/opus posts (`t.bilibili.com/<id>`, `/opus/<id>`).
+pub(super) fn identity(url: &Url, segments: &[&str]) -> Option<(String, String)> {
+    let numeric = |value: &str| !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit());
+    if let Some(id) = segments.iter().find_map(|value| video_id(value)) {
+        let part = query_value(url, &["p"]).filter(|part| numeric(part) && part != "1");
+        return Some(match part {
+            Some(part) => (
+                format!("{id}:p{part}"),
+                format!("https://www.bilibili.com/video/{id}/?p={part}"),
+            ),
+            None => (id.clone(), format!("https://www.bilibili.com/video/{id}/")),
+        });
+    }
+    if let Some(id) = id_after(segments, &["play"])
+        .filter(|id| id.starts_with("ep") || id.starts_with("ss"))
+        .filter(|id| numeric(&id[2..]))
+    {
+        return Some((
+            id.clone(),
+            format!("https://www.bilibili.com/bangumi/play/{id}"),
+        ));
+    }
+    let host = url.host_str().unwrap_or_default();
+    let dynamic = id_after(segments, &["opus", "dynamic"]).or_else(|| {
+        (host == "t.bilibili.com")
+            .then(|| segments.first().map(|value| (*value).to_string()))
+            .flatten()
+    });
+    dynamic.filter(|id| numeric(id)).map(|id| {
+        (
+            format!("opus:{id}"),
+            format!("https://www.bilibili.com/opus/{id}"),
+        )
+    })
+}
+
+/// `BV1…` (case-sensitive, 12 characters) or `av<digits>`.
+fn video_id(segment: &str) -> Option<String> {
+    let is_bvid = segment.starts_with("BV")
+        && segment.len() == 12
+        && segment.chars().all(|ch| ch.is_ascii_alphanumeric());
+    let is_aid = segment
+        .strip_prefix("av")
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit()));
+    (is_bvid || is_aid).then(|| segment.to_string())
 }
 
 pub(super) fn embedded_state(html: &str) -> Option<PlatformMetadata> {
@@ -53,10 +92,13 @@ pub(super) async fn enrich_remote(
 }
 
 async fn enrich_from_view_api(metadata: &mut LinkMetadata, http: &Client) {
-    let Some(bvid) = bvid(&metadata.final_url) else {
+    let Some(video) = [&metadata.final_url, &metadata.source_url]
+        .into_iter()
+        .find_map(|url| video_query(url))
+    else {
         return;
     };
-    let api_url = format!("https://api.bilibili.com/x/web-interface/view?bvid={bvid}");
+    let api_url = format!("https://api.bilibili.com/x/web-interface/view?{video}");
     let Some(value) = get_json(http, &api_url).await else {
         return;
     };
@@ -68,6 +110,10 @@ async fn enrich_from_view_api(metadata: &mut LinkMetadata, http: &Client) {
         .get("data")
         .and_then(|data| data.get("cid"))
         .and_then(Value::as_u64)
+        && let Some(bvid) = value
+            .get("data")
+            .and_then(|data| string(data, "bvid"))
+            .map(str::to_string)
         && let Some(transcript) = subtitle_transcript(http, &bvid, cid).await
     {
         apply_transcript(metadata, transcript, "平台字幕");
@@ -181,11 +227,14 @@ fn merge_view(metadata: &mut LinkMetadata, value: &Value) -> bool {
     true
 }
 
-fn bvid(raw_url: &str) -> Option<String> {
+/// The view API query for a video URL: `bvid=BV…` or `aid=<digits>`.
+fn video_query(raw_url: &str) -> Option<String> {
     let url = Url::parse(raw_url).ok()?;
-    url.path_segments()?
-        .find(|segment| segment.starts_with("BV") && segment.len() >= 10)
-        .map(str::to_string)
+    let id = url.path_segments()?.find_map(video_id)?;
+    Some(match id.strip_prefix("av") {
+        Some(aid) => format!("aid={aid}"),
+        None => format!("bvid={id}"),
+    })
 }
 
 fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -196,7 +245,7 @@ fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 mod tests {
     use serde_json::json;
 
-    use super::{bvid, embedded_state, merge_view, subtitle_text, subtitle_url};
+    use super::{embedded_state, identity, merge_view, subtitle_text, subtitle_url, video_query};
     use crate::models::LinkMetadata;
 
     #[test]
@@ -226,9 +275,61 @@ mod tests {
         assert!(metadata.published_at.is_some());
         assert!(!merge_view(&mut metadata, &json!({"code": -404})));
         assert_eq!(
-            bvid("https://www.bilibili.com/video/BV1epwvzGEKf/"),
-            Some("BV1epwvzGEKf".to_string())
+            video_query("https://www.bilibili.com/video/BV1epwvzGEKf/").as_deref(),
+            Some("bvid=BV1epwvzGEKf")
         );
+        assert_eq!(
+            video_query("https://www.bilibili.com/video/av170001").as_deref(),
+            Some("aid=170001")
+        );
+        assert_eq!(video_query("https://www.bilibili.com/video/BVshort"), None);
+    }
+
+    #[test]
+    fn identifies_parts_episodes_and_dynamics() {
+        use crate::platforms::identity::path_segments;
+        for (raw, id, canonical) in [
+            (
+                "https://www.bilibili.com/video/BV1epwvzGEKf?p=3",
+                "BV1epwvzGEKf:p3",
+                "https://www.bilibili.com/video/BV1epwvzGEKf/?p=3",
+            ),
+            (
+                "https://www.bilibili.com/video/BV1epwvzGEKf?p=1",
+                "BV1epwvzGEKf",
+                "https://www.bilibili.com/video/BV1epwvzGEKf/",
+            ),
+            (
+                "https://www.bilibili.com/video/av170001/",
+                "av170001",
+                "https://www.bilibili.com/video/av170001/",
+            ),
+            (
+                "https://www.bilibili.com/bangumi/play/ep12345",
+                "ep12345",
+                "https://www.bilibili.com/bangumi/play/ep12345",
+            ),
+            (
+                "https://t.bilibili.com/9876543210",
+                "opus:9876543210",
+                "https://www.bilibili.com/opus/9876543210",
+            ),
+            (
+                "https://m.bilibili.com/opus/9876543210",
+                "opus:9876543210",
+                "https://www.bilibili.com/opus/9876543210",
+            ),
+        ] {
+            let url = url::Url::parse(raw).unwrap();
+            assert_eq!(
+                identity(&url, &path_segments(&url)),
+                Some((id.to_string(), canonical.to_string())),
+                "{raw}"
+            );
+        }
+        // Words that merely start with "av"/"BV" are not video IDs.
+        let url = url::Url::parse("https://space.bilibili.com/123/avatar").unwrap();
+        assert_eq!(identity(&url, &path_segments(&url)), None);
     }
 
     #[test]

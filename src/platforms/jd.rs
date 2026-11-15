@@ -3,15 +3,22 @@
 
 use regex::Regex;
 use serde_json::Value;
+use url::Url;
 
 use crate::{extraction::structured_data, models::LinkMetadata};
 
-pub(super) fn identity(segments: &[&str]) -> Option<(String, String)> {
+use super::identity::query_value;
+
+/// `item.jd.com/<sku>.html`, `item.m.jd.com/product/<sku>.html`,
+/// `npcitem.jd.hk/<sku>.html` and the older `ware/view.action?wareId=<sku>`.
+pub(super) fn identity(url: &Url, segments: &[&str]) -> Option<(String, String)> {
+    let numeric = |value: &str| !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit());
     let id = segments
         .iter()
         .find_map(|segment| segment.strip_suffix(".html"))
-        .filter(|value| value.chars().all(|ch| ch.is_ascii_digit()))?
-        .to_string();
+        .filter(|value| numeric(value))
+        .map(str::to_string)
+        .or_else(|| query_value(url, &["wareId", "sku", "skuId"]).filter(|id| numeric(id)))?;
     Some((id.clone(), format!("https://item.jd.com/{id}.html")))
 }
 

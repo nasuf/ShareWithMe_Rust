@@ -34,8 +34,9 @@ use reqwest::Client;
 
 use crate::{
     content::{ExtractionState, OriginalContent},
+    links::is_safe_remote_url_str,
     models::LinkMetadata,
-    platforms::{Platform, platform_for_url, xiaohongshu},
+    platforms::{Platform, platform_for_url, source_identity, taobao, xiaohongshu},
     render::render_extract,
     text::{clean_original_text, clean_text, first_meaningful_line, plain_text_preview},
 };
@@ -162,6 +163,14 @@ async fn fetch_and_parse_page(http: &Client, metadata: &mut LinkMetadata) {
         }
         None => response,
     };
+    let response = if taobao::is_script_short_link(&metadata.final_url) {
+        match follow_script_short_link(http, metadata, response).await {
+            Some(response) => response,
+            None => return,
+        }
+    } else {
+        response
+    };
     metadata.platform = platform_for_url(&metadata.final_url);
 
     let status = response.status();
@@ -185,6 +194,48 @@ async fn fetch_and_parse_page(http: &Client, metadata: &mut LinkMetadata) {
             }
         }
         Err(error) => metadata.append_note(format!("读取页面失败: {error}")),
+    }
+}
+
+/// `tb.cn` short links answer 200 with a page that redirects in JavaScript
+/// (`var url = '...'`) to the product URL. Follow it and return the product
+/// page response, or `None` (with a note) when it cannot be reached.
+async fn follow_script_short_link(
+    http: &Client,
+    metadata: &mut LinkMetadata,
+    response: reqwest::Response,
+) -> Option<reqwest::Response> {
+    let html = match response.text().await {
+        Ok(html) => html,
+        Err(error) => {
+            metadata.append_note(format!("读取页面失败: {error}"));
+            return None;
+        }
+    };
+    let Some(target) =
+        taobao::script_redirect_target(&html).filter(|target| is_safe_remote_url_str(target))
+    else {
+        metadata.append_note("淘宝/天猫短链未解析出商品地址; 已保存可见分享文本。".to_string());
+        return None;
+    };
+    // The product URL carries the item ID; keep it even when the product page
+    // then bounces to a login or risk-control page.
+    metadata.final_url = target.clone();
+    match fetch::fetch_page(http, &target).await {
+        Ok(retry) => {
+            let landed = retry.url().to_string();
+            if source_identity(&landed, &platform_for_url(&landed))
+                .source_id
+                .is_some()
+            {
+                metadata.final_url = landed;
+            }
+            Some(retry)
+        }
+        Err(error) => {
+            metadata.extraction.last_error = Some(format!("请求页面失败: {error}"));
+            None
+        }
     }
 }
 

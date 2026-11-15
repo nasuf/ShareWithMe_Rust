@@ -20,13 +20,25 @@ pub(super) const MISSING_CONTENT_HINT: &str =
     "该帖子可能是私密、已删除或受地区限制，公开页面未返回 caption。";
 
 pub(super) fn identity(segments: &[&str]) -> Option<(String, String)> {
-    ["p", "reel", "tv"].into_iter().find_map(|kind| {
-        id_after(segments, &[kind]).map(|id| {
-            (
-                id.clone(),
-                format!("https://www.instagram.com/{kind}/{id}/"),
-            )
-        })
+    [
+        ("p", "p"),
+        ("reel", "reel"),
+        ("reels", "reel"),
+        ("tv", "tv"),
+    ]
+    .into_iter()
+    .find_map(|(marker, kind)| {
+        id_after(segments, &[marker])
+            .filter(|id| {
+                id.chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+            })
+            .map(|id| {
+                (
+                    id.clone(),
+                    format!("https://www.instagram.com/{kind}/{id}/"),
+                )
+            })
     })
 }
 

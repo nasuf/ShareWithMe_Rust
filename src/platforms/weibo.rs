@@ -1,7 +1,6 @@
 //! 微博 (Weibo): posts from the page state, or from the status API with a
 //! visitor cookie when the page is the visitor-verification wall.
 
-use regex::Regex;
 use reqwest::Client;
 use serde_json::Value;
 use url::Url;
@@ -15,21 +14,55 @@ use crate::{
     text::{html_to_formatted_text, plain_text_preview, truncate_chars},
 };
 
-use super::identity::id_after;
-
-pub(super) fn identity(url: &Url, segments: &[&str]) -> Option<(String, String)> {
-    let id =
-        id_after(segments, &["status"]).or_else(|| segments.get(1).map(|id| (*id).to_string()))?;
-    let author = segments.first().copied().unwrap_or("u");
-    let host = if url
-        .host_str()
-        .is_some_and(|host| host.ends_with("weibo.cn"))
-    {
-        "weibo.cn"
-    } else {
-        "weibo.com"
+/// A post is addressed either by its numeric mid (`m.weibo.cn/status/<mid>`,
+/// `m.weibo.cn/detail/<mid>`) or by its base62 bid (`weibo.com/<uid>/<bid>`).
+/// Both are normalized to the mid, so one post shared from the App and from
+/// the web is one item. Profile pages (`/u/<uid>`, `/n/<name>`) are not posts.
+pub(super) fn identity(_url: &Url, segments: &[&str]) -> Option<(String, String)> {
+    let mid = match segments {
+        [marker, id, ..] if matches!(*marker, "status" | "detail") => to_mid(id)?,
+        [_, "status", id, ..] => to_mid(id)?,
+        [first, id, ..] if !matches!(*first, "u" | "n" | "p" | "ajax" | "tv" | "l") => {
+            if first.chars().all(|ch| ch.is_ascii_digit()) {
+                to_mid(id)?
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
     };
-    Some((id.clone(), format!("https://{host}/{author}/{id}")))
+    Some((mid.clone(), format!("https://m.weibo.cn/status/{mid}")))
+}
+
+/// A numeric mid as is, or a 9-character base62 bid converted to the mid.
+fn to_mid(id: &str) -> Option<String> {
+    if id.len() >= 10 && id.chars().all(|ch| ch.is_ascii_digit()) {
+        return Some(id.to_string());
+    }
+    if !(8..=9).contains(&id.len()) || !id.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+        return None;
+    }
+    const ALPHABET: &str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    // Groups of 4 base62 digits from the right, each becoming 7 decimal digits.
+    let chars = id.chars().collect::<Vec<_>>();
+    let mut groups = Vec::new();
+    let mut end = chars.len();
+    while end > 0 {
+        let start = end.saturating_sub(4);
+        let mut value: u64 = 0;
+        for ch in &chars[start..end] {
+            value = value * 62 + ALPHABET.find(*ch)? as u64;
+        }
+        groups.push(if start == 0 {
+            value.to_string()
+        } else {
+            format!("{value:07}")
+        });
+        end = start;
+    }
+    let mid = groups.into_iter().rev().collect::<String>();
+    let mid = mid.trim_start_matches('0');
+    (!mid.is_empty()).then(|| mid.to_string())
 }
 
 pub(super) fn embedded_state(html: &str) -> Option<PlatformMetadata> {
@@ -85,13 +118,14 @@ pub(super) async fn fetch_status(http: &Client, raw_url: &str) -> Option<Platfor
     status_from_api_value(&value)
 }
 
-/// The numeric status ID: the last run of 10+ digits in the path.
+/// The numeric status ID (mid) of a post URL, including `weibo.com/<uid>/<bid>`.
 fn status_id(raw_url: &str) -> Option<String> {
-    Regex::new(r"/(\d{10,})")
-        .ok()?
-        .captures_iter(raw_url)
-        .filter_map(|captures| captures.get(1).map(|matched| matched.as_str().to_string()))
-        .last()
+    let url = Url::parse(raw_url).ok()?;
+    let host = url.host_str()?;
+    if !(host.ends_with("weibo.com") || host.ends_with("weibo.cn")) {
+        return None;
+    }
+    identity(&url, &super::identity::path_segments(&url)).map(|(mid, _)| mid)
 }
 
 /// Visitor `SUB`/`SUBP` cookie values from the passport visitor flow.
@@ -197,6 +231,43 @@ mod tests {
             Some("5012345678901234")
         );
         assert_eq!(status_id("https://weibo.com/123/AbCd"), None);
+        assert_eq!(
+            status_id("https://weibo.com/1642909335/Mb15BDYR0").as_deref(),
+            Some("4826257999528718")
+        );
+        assert_eq!(status_id("https://weibo.com/u/1642909335"), None);
+    }
+
+    #[test]
+    fn bid_and_mid_links_share_one_identity() {
+        use super::identity;
+        use url::Url;
+        for raw in [
+            "https://weibo.com/1642909335/Mb15BDYR0?refer=x",
+            "https://m.weibo.cn/status/4826257999528718",
+            "https://m.weibo.cn/detail/4826257999528718",
+            "https://m.weibo.cn/status/Mb15BDYR0",
+            "https://weibo.com/1642909335/status/4826257999528718",
+        ] {
+            let url = Url::parse(raw).unwrap();
+            let segments = crate::platforms::identity::path_segments(&url);
+            assert_eq!(
+                identity(&url, &segments),
+                Some((
+                    "4826257999528718".to_string(),
+                    "https://m.weibo.cn/status/4826257999528718".to_string()
+                )),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "https://weibo.com/u/1642909335",
+            "https://weibo.com/n/someone/x",
+        ] {
+            let url = Url::parse(raw).unwrap();
+            let segments = crate::platforms::identity::path_segments(&url);
+            assert_eq!(identity(&url, &segments), None, "{raw}");
+        }
     }
 
     #[test]

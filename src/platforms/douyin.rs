@@ -3,6 +3,7 @@
 
 use reqwest::Client;
 use serde_json::Value;
+use url::Url;
 
 use crate::{
     extraction::{
@@ -13,11 +14,23 @@ use crate::{
     text::{clean_original_text, clean_text},
 };
 
-use super::{Platform, SEARCH_CRAWLER_UA, identity::id_after};
+use super::{
+    Platform, SEARCH_CRAWLER_UA,
+    identity::{id_after, query_value},
+};
 
-pub(super) fn identity(segments: &[&str]) -> Option<(String, String)> {
-    id_after(segments, &["video"])
-        .map(|id| (id.clone(), format!("https://www.douyin.com/video/{id}")))
+/// Videos (`/video/<id>`, `iesdouyin.com/share/video/<id>/`), 图文 notes
+/// (`/note/<id>`, `/share/note/<id>/`) and the `modal_id` overlay that the
+/// web app opens on user, search and 精选 pages.
+pub(super) fn identity(url: &Url, segments: &[&str]) -> Option<(String, String)> {
+    let numeric = |value: String| value.chars().all(|ch| ch.is_ascii_digit()).then_some(value);
+    if let Some(id) = id_after(segments, &["note", "slides"]).and_then(numeric) {
+        return Some((id.clone(), format!("https://www.douyin.com/note/{id}")));
+    }
+    let id = id_after(segments, &["video"])
+        .and_then(numeric)
+        .or_else(|| query_value(url, &["modal_id", "aweme_id", "vid"]).and_then(numeric))?;
+    Some((id.clone(), format!("https://www.douyin.com/video/{id}")))
 }
 
 /// The `VideoObject` JSON-LD first (it separates creator from publisher),
@@ -65,7 +78,12 @@ async fn enrich_from_public_preview(metadata: &mut LinkMetadata, http: &Client) 
     let Some(id) = metadata.source_id.as_deref() else {
         return;
     };
-    let url = format!("https://www.iesdouyin.com/share/video/{id}/");
+    let kind = if metadata.final_url.contains("/note/") || metadata.source_url.contains("/note/") {
+        "note"
+    } else {
+        "video"
+    };
+    let url = format!("https://www.iesdouyin.com/share/{kind}/{id}/");
     let Ok(response) = http
         .get(url)
         .header("user-agent", SEARCH_CRAWLER_UA)
@@ -132,7 +150,50 @@ fn first_string(value: &Value) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{embedded_state, shell_reason};
+    use url::Url;
+
+    use super::{embedded_state, identity, shell_reason};
+    use crate::platforms::identity::path_segments;
+
+    #[test]
+    fn reads_video_note_and_modal_ids() {
+        for (raw, id, canonical) in [
+            (
+                "https://www.douyin.com/video/7400",
+                "7400",
+                "https://www.douyin.com/video/7400",
+            ),
+            (
+                "https://www.iesdouyin.com/share/video/7400/?region=CN",
+                "7400",
+                "https://www.douyin.com/video/7400",
+            ),
+            (
+                "https://www.douyin.com/note/7401",
+                "7401",
+                "https://www.douyin.com/note/7401",
+            ),
+            (
+                "https://www.iesdouyin.com/share/note/7401/",
+                "7401",
+                "https://www.douyin.com/note/7401",
+            ),
+            (
+                "https://www.douyin.com/user/MS4w?modal_id=7402",
+                "7402",
+                "https://www.douyin.com/video/7402",
+            ),
+        ] {
+            let url = Url::parse(raw).unwrap();
+            assert_eq!(
+                identity(&url, &path_segments(&url)),
+                Some((id.to_string(), canonical.to_string())),
+                "{raw}"
+            );
+        }
+        let user = Url::parse("https://www.douyin.com/user/MS4wLjAB").unwrap();
+        assert_eq!(identity(&user, &path_segments(&user)), None);
+    }
 
     #[test]
     fn reads_video_object_without_confusing_publisher_and_creator() {

@@ -22,8 +22,15 @@ pub(super) fn identity(url: &Url, segments: &[&str]) -> Option<(String, String)>
     {
         segments.first().map(|value| (*value).to_string())
     } else {
-        query_value(url, &["v"]).or_else(|| id_after(segments, &["shorts", "live", "embed"]))
-    }?;
+        query_value(url, &["v"])
+            .or_else(|| id_after(segments, &["shorts", "live", "embed", "v", "e"]))
+    }
+    .filter(|id| {
+        id.len() == 11
+            && id
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+    })?;
     Some((id.clone(), format!("https://www.youtube.com/watch?v={id}")))
 }
 

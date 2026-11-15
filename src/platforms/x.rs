@@ -11,11 +11,18 @@ use super::identity::id_after;
 
 const OEMBED_ENDPOINT: &str = "https://publish.x.com/oembed";
 
+/// `/<user>/status/<id>` and `/i/web/status/<id>`. The numeric ID alone is
+/// the identity, so the same post shared by its old and new username, or
+/// through a mirror (fxtwitter, vxtwitter), is one item.
 pub(super) fn identity(segments: &[&str]) -> Option<(String, String)> {
-    id_after(segments, &["status"]).map(|id| {
-        let author = segments.first().copied().unwrap_or("i");
-        (id.clone(), format!("https://x.com/{author}/status/{id}"))
-    })
+    let id = id_after(segments, &["status", "statuses"])
+        .filter(|id| !id.is_empty() && id.chars().all(|ch| ch.is_ascii_digit()))?;
+    let author = segments
+        .first()
+        .copied()
+        .filter(|author| !matches!(*author, "i" | "status" | "statuses"))
+        .unwrap_or("i");
+    Some((id.clone(), format!("https://x.com/{author}/status/{id}")))
 }
 
 pub(super) async fn enrich_remote(

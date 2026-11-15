@@ -36,9 +36,35 @@ pub(super) fn identity(url: &Url, segments: &[&str]) -> Option<(String, String)>
             format!("https://{host}/subject/{id}/"),
         ));
     }
+    let numeric = |value: &str| !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit());
+    // Mobile site: https://m.douban.com/<kind>/subject/<id>/
+    if let [kind, "subject", id, ..] = segments
+        && numeric(id)
+    {
+        let host = match *kind {
+            "movie" | "tv" => "movie.douban.com",
+            "book" => "book.douban.com",
+            "music" => "music.douban.com",
+            _ => "www.douban.com",
+        };
+        return Some((
+            format!("subject:{id}"),
+            format!("https://{host}/subject/{id}/"),
+        ));
+    }
+    if let Some(id) = id_after(segments, &["topic"]).filter(|id| numeric(id)) {
+        return Some((
+            format!("topic:{id}"),
+            format!("https://www.douban.com/group/topic/{id}/"),
+        ));
+    }
     for kind in ["subject", "review", "note"] {
-        if let Some(id) = id_after(segments, &[kind]) {
-            let host = url.host_str().unwrap_or("www.douban.com");
+        if let Some(id) = id_after(segments, &[kind]).filter(|id| numeric(id)) {
+            let host = match url.host_str() {
+                Some(host) if host.starts_with("m.") => "www.douban.com",
+                Some(host) => host,
+                None => "www.douban.com",
+            };
             return Some((
                 format!("{kind}:{id}"),
                 format!("https://{host}/{kind}/{id}/"),
@@ -96,11 +122,11 @@ pub(super) async fn enrich_remote(metadata: &mut LinkMetadata, http: &Client) {
 // redirected to the tv endpoint, so "movie" is a safe default.
 fn subject_kind(urls: &[&str]) -> &'static str {
     let has = |needle: &str| urls.iter().any(|url| url.contains(needle));
-    if has("book.douban.com") || has("/dispatch/book/") {
+    if has("book.douban.com") || has("/dispatch/book/") || has("m.douban.com/book/") {
         "book"
-    } else if has("music.douban.com") || has("/dispatch/music/") {
+    } else if has("music.douban.com") || has("/dispatch/music/") || has("m.douban.com/music/") {
         "music"
-    } else if has("/dispatch/tv/") {
+    } else if has("/dispatch/tv/") || has("m.douban.com/tv/") {
         "tv"
     } else {
         "movie"
@@ -202,6 +228,40 @@ mod tests {
             ]),
             "movie"
         );
+        assert_eq!(
+            subject_kind(&["https://m.douban.com/book/subject/1/"]),
+            "book"
+        );
+    }
+
+    #[test]
+    fn canonicalizes_mobile_subjects_and_group_topics() {
+        use super::identity;
+        use crate::platforms::identity::path_segments;
+        for (raw, id, canonical) in [
+            (
+                "https://m.douban.com/book/subject/1084336/",
+                "subject:1084336",
+                "https://book.douban.com/subject/1084336/",
+            ),
+            (
+                "https://m.douban.com/movie/subject/35524447/",
+                "subject:35524447",
+                "https://movie.douban.com/subject/35524447/",
+            ),
+            (
+                "https://www.douban.com/group/topic/123456/?_i=1",
+                "topic:123456",
+                "https://www.douban.com/group/topic/123456/",
+            ),
+        ] {
+            let url = url::Url::parse(raw).unwrap();
+            assert_eq!(
+                identity(&url, &path_segments(&url)),
+                Some((id.to_string(), canonical.to_string())),
+                "{raw}"
+            );
+        }
     }
 
     #[test]

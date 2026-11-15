@@ -18,12 +18,19 @@ pub(crate) fn platform_for_url(raw_url: &str) -> String {
     let host = url
         .host_str()
         .unwrap_or_default()
-        .trim_start_matches("www.");
-    platform_for_host(host).unwrap_or(host).to_string()
+        .trim_end_matches('.')
+        .trim_start_matches("www.")
+        .to_ascii_lowercase();
+    platform_for_host(&host, url.path())
+        .map(str::to_string)
+        .unwrap_or(host)
 }
 
-fn platform_for_host(host: &str) -> Option<&'static str> {
-    let has = |domain: &str| host.contains(domain);
+fn platform_for_host(host: &str, path: &str) -> Option<&'static str> {
+    // Domain match, never substring: `qq.com` must not swallow `y.qq.com`
+    // listed later, and `notzhihu.com` is not 知乎.
+    let has = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+    let google = host.starts_with("google.") || host.contains(".google.");
     let platform = match host {
         // xhslink.cn is the newer share short link; rednote.com is the
         // international domain overseas IPs (e.g. the server) are sent to.
@@ -31,19 +38,36 @@ fn platform_for_host(host: &str) -> Option<&'static str> {
         _ if has("toutiao.com") || has("snssdk.com") => "今日头条",
         _ if has("douyin.com") || has("iesdouyin.com") => "抖音",
         _ if has("kuaishou.com") || has("gifshow.com") => "快手",
-        _ if has("bilibili.com") || has("b23.tv") => "哔哩哔哩",
+        _ if has("bilibili.com")
+            || has("b23.tv")
+            || has("bili2233.cn")
+            || has("bili22.cn")
+            || has("bili33.cn") =>
+        {
+            "哔哩哔哩"
+        }
         _ if has("zhihu.com") => "知乎",
         "t.cn" => "微博",
         _ if has("weibo.com") || has("weibo.cn") => "微博",
         _ if has("weread.qq.com") => "微信读书",
         _ if has("mp.weixin.qq.com") => "微信公众号",
+        _ if has("y.qq.com") => "QQ音乐",
         _ if has("weixin.qq.com") || has("qq.com") => "腾讯内容",
         _ if has("map.baidu.com") => "百度地图",
         _ if has("pan.baidu.com") => "百度网盘",
         _ if has("baidu.com") => "百度",
-        _ if has("youtube.com") || has("youtu.be") => "YouTube",
-        "x.com" | "t.co" => "X",
-        value if has("twitter.com") || value.ends_with(".x.com") => "X",
+        _ if has("youtube.com") || has("youtu.be") || has("youtube-nocookie.com") => "YouTube",
+        // fxtwitter/vxtwitter/fixupx are embed-friendly mirrors of X posts.
+        _ if has("x.com")
+            || has("t.co")
+            || has("twitter.com")
+            || has("fxtwitter.com")
+            || has("vxtwitter.com")
+            || has("fixupx.com")
+            || has("fixvx.com") =>
+        {
+            "X"
+        }
         "instagr.am" | "ig.me" => "Instagram",
         _ if has("instagram.com") => "Instagram",
         _ if has("tiktok.com") => "TikTok",
@@ -62,30 +86,36 @@ fn platform_for_host(host: &str) -> Option<&'static str> {
         _ if has("douban.com") => "豆瓣",
         _ if has("mafengwo.cn") => "马蜂窝",
         _ if has("trip.com") || has("ctrip.com") => "携程",
-        _ if has("airbnb.") || has("booking.com") => "旅行住宿",
+        _ if host.contains("airbnb.") || has("booking.com") => "旅行住宿",
         _ if has("amap.com") || has("gaode.com") => "高德地图",
         _ if has("maps.apple.com") => "Apple Maps",
-        _ if has("google.com/maps") || has("goo.gl/maps") => "Google Maps",
+        _ if has("maps.app.goo.gl")
+            || (host == "goo.gl" && path.starts_with("/maps"))
+            || (google && (host.starts_with("maps.") || path.starts_with("/maps"))) =>
+        {
+            "Google Maps"
+        }
         _ if has("dianping.com") => "大众点评",
         _ if has("meituan.com") => "美团",
-        _ if has("tmall.com") => "天猫",
+        _ if has("tmall.com") || has("tmall.hk") => "天猫",
         "m.tb.cn" | "e.tb.cn" | "tb.cn" => "淘宝",
         _ if has("taobao.com") => "淘宝",
         "u.jd.com" | "3.cn" => "京东",
-        _ if has("jd.com") => "京东",
+        _ if has("jd.com") || has("jd.hk") => "京东",
         _ if has("yangkeduo.com") || has("pinduoduo.com") => "拼多多",
         _ if has("smzdm.com") => "什么值得买",
-        _ if has("amazon.") => "Amazon",
+        _ if host.contains("amazon.") || has("amzn.to") || has("a.co") => "Amazon",
         _ if has("notion.site") || has("notion.so") => "Notion",
         _ if has("yuque.com") => "语雀",
         _ if has("feishu.cn") || has("larksuite.com") => "飞书",
-        _ if has("docs.google.com") || has("drive.google.com") => "Google Docs/Drive",
+        _ if google && (host.starts_with("docs.") || host.starts_with("drive.")) => {
+            "Google Docs/Drive"
+        }
         _ if has("dropbox.com") => "Dropbox",
         _ if has("icloud.com") => "iCloud",
         _ if has("spotify.com") => "Spotify",
         _ if has("music.apple.com") => "Apple Music",
         _ if has("music.163.com") => "网易云音乐",
-        _ if has("y.qq.com") => "QQ音乐",
         _ if has("ximalaya.com") => "喜马拉雅",
         _ if has("xiaoyuzhoufm.com") => "小宇宙",
         _ if has("substack.com") => "Substack",
@@ -139,6 +169,29 @@ mod tests {
         assert_eq!(platform_for_url("https://www.baidu.com/s?wd=1"), "百度");
         assert_eq!(platform_for_url("https://example.org/a"), "example.org");
         assert_eq!(platform_for_url("not a url"), "未知来源");
+        assert_eq!(
+            platform_for_url("https://y.qq.com/n/ryqq/songDetail/1"),
+            "QQ音乐"
+        );
+        assert_eq!(platform_for_url("https://notzhihu.com/a"), "notzhihu.com");
+        assert_eq!(platform_for_url("https://WWW.Zhihu.com/a"), "知乎");
+    }
+
+    #[test]
+    fn recognizes_mirror_short_and_regional_hosts() {
+        let cases = [
+            ("https://bili2233.cn/abc", "哔哩哔哩"),
+            ("https://fxtwitter.com/user/status/1", "X"),
+            ("https://mobile.twitter.com/user/status/1", "X"),
+            ("https://detail.tmall.hk/hk/item.htm?id=1", "天猫"),
+            ("https://npcitem.jd.hk/1.html", "京东"),
+            ("https://www.google.com/maps/place/x", "Google Maps"),
+            ("https://maps.app.goo.gl/abc", "Google Maps"),
+            ("https://www.youtube-nocookie.com/embed/abc", "YouTube"),
+        ];
+        for (url, expected) in cases {
+            assert_eq!(platform_for_url(url), expected, "{url}");
+        }
     }
 
     #[test]

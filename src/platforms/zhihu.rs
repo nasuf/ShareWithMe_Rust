@@ -18,20 +18,39 @@ use super::identity::id_after;
 const API_USER_AGENT: &str =
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148";
 
+/// Answers (with or without the question in the path), column articles,
+/// questions, 想法 pins and videos.
 pub(super) fn identity(segments: &[&str]) -> Option<(String, String)> {
-    if let Some(id) = id_after(segments, &["answer"]) {
-        let question = id_after(segments, &["question"])?;
-        return Some((
-            format!("answer:{id}"),
-            format!("https://www.zhihu.com/question/{question}/answer/{id}"),
-        ));
+    let numeric = |value: String| value.chars().all(|ch| ch.is_ascii_digit()).then_some(value);
+    let question = id_after(segments, &["question"]).and_then(numeric);
+    if let Some(id) = id_after(segments, &["answer", "answers"]).and_then(numeric) {
+        let canonical = match &question {
+            Some(question) => format!("https://www.zhihu.com/question/{question}/answer/{id}"),
+            None => format!("https://www.zhihu.com/answer/{id}"),
+        };
+        return Some((format!("answer:{id}"), canonical));
     }
-    id_after(segments, &["p"]).map(|id| {
-        (
+    if let Some(id) = id_after(segments, &["p"]).and_then(numeric) {
+        return Some((
             format!("article:{id}"),
             format!("https://zhuanlan.zhihu.com/p/{id}"),
-        )
-    })
+        ));
+    }
+    if let Some(id) = question {
+        return Some((
+            format!("question:{id}"),
+            format!("https://www.zhihu.com/question/{id}"),
+        ));
+    }
+    for (kind, path) in [("pin", "pin"), ("zvideo", "zvideo")] {
+        if let Some(id) = id_after(segments, &[kind]).and_then(numeric) {
+            return Some((
+                format!("{kind}:{id}"),
+                format!("https://www.zhihu.com/{path}/{id}"),
+            ));
+        }
+    }
+    None
 }
 
 pub(super) fn embedded_state(html: &str) -> Option<PlatformMetadata> {
@@ -130,6 +149,33 @@ mod tests {
             Some("456789")
         );
         assert_eq!(answer_id("https://zhuanlan.zhihu.com/p/1"), None);
+    }
+
+    #[test]
+    fn identifies_answers_questions_and_pins() {
+        use super::identity;
+        assert_eq!(
+            identity(&["answer", "456"]),
+            Some((
+                "answer:456".to_string(),
+                "https://www.zhihu.com/answer/456".to_string()
+            ))
+        );
+        assert_eq!(
+            identity(&["question", "12"]),
+            Some((
+                "question:12".to_string(),
+                "https://www.zhihu.com/question/12".to_string()
+            ))
+        );
+        assert_eq!(
+            identity(&["pin", "34"]),
+            Some((
+                "pin:34".to_string(),
+                "https://www.zhihu.com/pin/34".to_string()
+            ))
+        );
+        assert_eq!(identity(&["people", "someone"]), None);
     }
 
     #[test]

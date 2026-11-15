@@ -35,13 +35,22 @@ pub(super) fn is_media_host(host: &str) -> bool {
     host.contains("xhscdn.com") || host.contains("xiaohongshu.com")
 }
 
+/// `/explore/<id>`, `/discovery/item/<id>` and the profile-scoped
+/// `/user/profile/<uid>/<id>` the web app now links to.
 pub(super) fn identity(segments: &[&str]) -> Option<(String, String)> {
-    id_after(segments, &["explore", "item"]).map(|id| {
-        (
-            id.clone(),
-            format!("https://www.xiaohongshu.com/explore/{id}"),
-        )
-    })
+    let profile_note = match segments {
+        ["user", "profile", _, id, ..] => Some((*id).to_string()),
+        _ => None,
+    };
+    profile_note
+        .or_else(|| id_after(segments, &["explore", "item"]))
+        .filter(|id| id.chars().all(|ch| ch.is_ascii_alphanumeric()))
+        .map(|id| {
+            (
+                id.clone(),
+                format!("https://www.xiaohongshu.com/explore/{id}"),
+            )
+        })
 }
 
 /// `https://www.xiaohongshu.com/login?redirectPath=<note url>` (or the
@@ -58,7 +67,8 @@ pub(crate) fn login_redirect_target(raw_url: &str) -> Option<String> {
     let mut target = Url::parse(&target).ok()?;
     let is_note = target.host_str().is_some_and(is_host)
         && (target.path().starts_with("/discovery/item/")
-            || target.path().starts_with("/explore/"));
+            || target.path().starts_with("/explore/")
+            || target.path().starts_with("/user/profile/"));
     if !is_note {
         return None;
     }
@@ -287,6 +297,7 @@ fn note_id(raw_url: &str) -> Option<String> {
     let note_id = match segments.as_slice() {
         ["explore", id, ..] => Some(*id),
         ["discovery", "item", id, ..] => Some(*id),
+        ["user", "profile", _, id, ..] => Some(*id),
         _ => None,
     }?;
     (!note_id.is_empty()).then(|| note_id.to_string())

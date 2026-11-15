@@ -41,6 +41,10 @@ pub(crate) fn resolve_request_urls(request: &AnalyzeLinkRequest) -> Result<Vec<S
     Ok(urls)
 }
 
+pub(crate) fn is_safe_remote_url_str(raw_url: &str) -> bool {
+    Url::parse(raw_url).is_ok_and(|url| is_safe_remote_url(&url))
+}
+
 pub(crate) fn is_safe_remote_url(url: &Url) -> bool {
     if !matches!(url.scheme(), "http" | "https") {
         return false;
@@ -99,32 +103,45 @@ pub(crate) fn extract_first_url(input: &str) -> Option<String> {
     extract_urls(input).into_iter().next()
 }
 
+/// Characters a URL in share-sheet text can contain. Share texts glue the link
+/// to Chinese prose and punctuation (`https://v.douyin.com/x/复制此链接`), so
+/// anything outside printable ASCII ends the URL.
+const URL_CHARS: &str = r"[A-Za-z0-9\-._~:/?#@!$&*+,;=%()]";
+
 pub(crate) fn extract_urls(input: &str) -> Vec<String> {
     let mut candidates = Vec::<(usize, String)>::new();
+    let mut full_spans = Vec::new();
 
-    if let Ok(full_url) = Regex::new(r#"https?://[^\s<>"'，。；：）】》]+"#) {
+    if let Ok(full_url) = Regex::new(&format!(r"(?i)https?://{URL_CHARS}+")) {
         for matched in full_url.find_iter(input) {
-            candidates.push((matched.start(), clean_shared_url(matched.as_str())));
-        }
-    }
-
-    if let Ok(bare_url) = Regex::new(r#"\bwww\.[^\s<>"'，。；：）】》]+"#) {
-        for matched in bare_url.find_iter(input) {
-            candidates.push((
-                matched.start(),
-                format!("https://{}", clean_shared_url(matched.as_str())),
-            ));
-        }
-    }
-
-    if let Ok(bare_app_url) =
-        Regex::new(r#"(?i)\b[a-z0-9-]+(?:\.[a-z0-9-]+)+/[^\s<>"'，。；：）】》]+"#)
-    {
-        for matched in bare_app_url.find_iter(input) {
+            full_spans.push(matched.range());
             let cleaned = clean_shared_url(matched.as_str());
-            let host = cleaned.split('/').next().unwrap_or_default();
-            if is_supported_bare_url_host(host) {
-                candidates.push((matched.start(), format!("https://{cleaned}")));
+            if cleaned.len() > "https://".len() {
+                candidates.push((matched.start(), cleaned));
+            }
+        }
+    }
+
+    // Links without a scheme: `www.<anything>` or a known app short-link host
+    // followed by a path. `\b` is Unicode-aware and finds no boundary between
+    // a Chinese character and a Latin one, so the boundary is checked by hand.
+    if let Ok(bare_url) = Regex::new(&format!(
+        r"(?i)[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/{URL_CHARS}*)?"
+    )) {
+        for matched in bare_url.find_iter(input) {
+            let start = matched.start();
+            let inside_full_url = full_spans.iter().any(|span| span.contains(&start));
+            let glued = input[..start].chars().next_back().is_some_and(|ch| {
+                ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | '@' | '/' | ':')
+            });
+            if inside_full_url || glued {
+                continue;
+            }
+            let cleaned = clean_shared_url(matched.as_str());
+            let (host, path) = cleaned.split_once('/').unwrap_or((&cleaned, ""));
+            let is_www = host.to_ascii_lowercase().starts_with("www.") && host.len() > 4;
+            if is_www || (!path.is_empty() && is_supported_bare_url_host(host)) {
+                candidates.push((start, format!("https://{cleaned}")));
             }
         }
     }
@@ -132,11 +149,46 @@ pub(crate) fn extract_urls(input: &str) -> Vec<String> {
     candidates.sort_by_key(|(start, _)| *start);
     let mut urls = Vec::new();
     for (_, url) in candidates {
+        let url = unwrap_redirector(&url).unwrap_or(url);
         if !urls.contains(&url) {
             urls.push(url);
         }
     }
     urls
+}
+
+/// Outbound-link wrappers that only redirect to the URL in one query
+/// parameter (`link.zhihu.com/?target=<url>`). Saving the wrapper would label
+/// the item with the wrong platform, so the target is used instead.
+fn unwrap_redirector(raw_url: &str) -> Option<String> {
+    let url = Url::parse(raw_url).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    let path = url.path();
+    let key = match host.as_str() {
+        "link.zhihu.com" | "link.juejin.cn" | "link.csdn.net" => "target",
+        "weibo.cn" | "m.weibo.cn" if path.starts_with("/sinaurl") => {
+            if url.query_pairs().any(|(key, _)| key == "toasturl") {
+                "toasturl"
+            } else {
+                "u"
+            }
+        }
+        "l.facebook.com" | "lm.facebook.com" | "l.instagram.com" => "u",
+        "www.google.com" | "google.com" if path == "/url" => {
+            if url.query_pairs().any(|(key, _)| key == "url") {
+                "url"
+            } else {
+                "q"
+            }
+        }
+        _ => return None,
+    };
+    let target = url
+        .query_pairs()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.into_owned())?;
+    let target = Url::parse(target.trim()).ok()?;
+    matches!(target.scheme(), "http" | "https").then(|| target.to_string())
 }
 
 fn is_supported_bare_url_host(host: &str) -> bool {
@@ -150,6 +202,9 @@ fn is_supported_bare_url_host(host: &str) -> bool {
         "douyin.com",
         "iesdouyin.com",
         "b23.tv",
+        "bili2233.cn",
+        "bili22.cn",
+        "bili33.cn",
         "bilibili.com",
         "v.kuaishou.com",
         "kuaishou.com",
@@ -166,9 +221,11 @@ fn is_supported_bare_url_host(host: &str) -> bool {
         "tb.cn",
         "taobao.com",
         "tmall.com",
+        "tmall.hk",
         "u.jd.com",
         "3.cn",
         "jd.com",
+        "jd.hk",
         "yangkeduo.com",
         "pinduoduo.com",
         "smzdm.com",
@@ -200,6 +257,7 @@ fn is_supported_bare_url_host(host: &str) -> bool {
         "map.baidu.com",
         "j.map.baidu.com",
         "maps.apple.com",
+        "maps.app.goo.gl",
         "dianping.com",
         "meituan.com",
         "ctrip.com",
