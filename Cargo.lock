@@ -168,6 +168,7 @@ dependencies = [
  "axum",
  "chrono",
  "dotenvy",
+ "futures-util",
  "image",
  "regex",
  "reqwest",

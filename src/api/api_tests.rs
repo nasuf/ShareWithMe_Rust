@@ -100,6 +100,7 @@ async fn force_refresh_cover_recovers_expired_remote_image_from_source_page() {
             deepseek_base_url: "https://api.deepseek.com/chat/completions".to_string(),
             deepseek_model: "test".to_string(),
         }),
+        jobs: Default::default(),
     };
 
     let Json(updated) = refresh_cover(
@@ -343,6 +344,7 @@ async fn list_items_serves_gzip_and_opt_in_summary_rows() {
             deepseek_base_url: "https://api.deepseek.com/chat/completions".to_string(),
             deepseek_model: "test".to_string(),
         }),
+        jobs: Default::default(),
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -455,6 +457,7 @@ async fn auto_refresh_leaves_complete_snapshot_untouched() {
             deepseek_base_url: "https://api.deepseek.com/chat/completions".to_string(),
             deepseek_model: "test".to_string(),
         }),
+        jobs: Default::default(),
     };
 
     let Json(updated) = refresh_item_content(
@@ -498,6 +501,7 @@ async fn spawn_api(items: Vec<LinkItem>, token: Option<&str>) -> (String, std::p
             deepseek_base_url: "https://api.deepseek.com/chat/completions".to_string(),
             deepseek_model: "test".to_string(),
         }),
+        jobs: Default::default(),
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -719,6 +723,93 @@ async fn analyze_link_saves_a_new_item_and_merges_a_resubmission() {
         .await
         .unwrap();
     assert_eq!(missing_url.status(), 400);
+
+    let _ = std::fs::remove_file(store_path);
+}
+
+#[tokio::test]
+async fn job_stream_reports_each_link_of_a_batch_until_done() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let page_addr = listener.local_addr().unwrap();
+    let paragraph = "用于验证进度推送的文章正文，内容足够长。".repeat(12);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let paragraph = paragraph.clone();
+            tokio::spawn(async move {
+                let mut buffer = [0_u8; 2048];
+                let read = socket.read(&mut buffer).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]);
+                let title = if request.starts_with("GET /b") {
+                    "第二篇"
+                } else {
+                    "第一篇"
+                };
+                let body = format!(
+                    r#"<html><head><meta property="og:title" content="{title}"></head>
+                    <body><article><p>{paragraph}</p><p>{paragraph}</p></article></body></html>"#
+                );
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(header.as_bytes()).await;
+                let _ = socket.write_all(body.as_bytes()).await;
+            });
+        }
+    });
+    let (base, store_path) = spawn_api(Vec::new(), None).await;
+    let http = test_http_client();
+    let mut stream = Client::new()
+        .get(format!("{base}/api/jobs/stream"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        stream.headers()["content-type"].to_str().unwrap(),
+        "text/event-stream"
+    );
+
+    let items: Vec<serde_json::Value> = http
+        .post(format!("{base}/api/links/analyze-many"))
+        .json(&serde_json::json!({
+            "shared_text": format!("http://{page_addr}/a http://{page_addr}/b"),
+            "job_id": "batch-1",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 2);
+
+    let mut buffered = String::new();
+    let mut finished = std::collections::BTreeMap::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while finished.len() < 2 {
+        let chunk = tokio::time::timeout_at(deadline, stream.chunk())
+            .await
+            .expect("stream should report both links")
+            .unwrap()
+            .expect("stream ended early");
+        buffered.push_str(&String::from_utf8_lossy(&chunk));
+        while let Some(end) = buffered.find("\n\n") {
+            let frame = buffered[..end].to_string();
+            buffered.drain(..end + 2);
+            let Some(data) = frame.lines().find_map(|line| line.strip_prefix("data: ")) else {
+                continue;
+            };
+            let event: serde_json::Value = serde_json::from_str(data).unwrap();
+            assert_eq!(event["job_id"], "batch-1");
+            if event["state"] == "done" {
+                finished.insert(event["index"].as_u64().unwrap(), event);
+            }
+        }
+    }
+    assert_eq!(finished[&0]["title"], "第一篇");
+    assert_eq!(finished[&1]["title"], "第二篇");
+    assert_eq!(finished[&1]["progress"], 1.0);
+    assert!(finished[&0]["item_id"].is_string());
 
     let _ = std::fs::remove_file(store_path);
 }

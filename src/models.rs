@@ -8,6 +8,9 @@ pub(crate) struct AnalyzeLinkRequest {
     pub(crate) url: Option<String>,
     pub(crate) shared_text: Option<String>,
     pub(crate) source_app: Option<String>,
+    /// Client-chosen id to follow progress on `/api/jobs/stream`.
+    #[serde(default)]
+    pub(crate) job_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

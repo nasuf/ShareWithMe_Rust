@@ -11,6 +11,7 @@ mod content;
 mod digest;
 mod error;
 mod extraction;
+mod jobs;
 mod links;
 mod models;
 mod network;
@@ -67,6 +68,7 @@ async fn main() -> Result<()> {
         store: Arc::new(store),
         http,
         config: Arc::clone(&config),
+        jobs: Default::default(),
     };
 
     let repair_state = state.clone();

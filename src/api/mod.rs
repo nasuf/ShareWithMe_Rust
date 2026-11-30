@@ -6,6 +6,7 @@
 //! * [`media`]   — cached cover and article images
 //! * [`archive`] — archive screenshots of the original page
 //! * [`library`] — stats, digest, export and import
+//! * [`progress`] — live analysis progress over server-sent events
 
 use std::sync::Arc;
 
@@ -27,6 +28,7 @@ mod ingest;
 mod items;
 mod library;
 mod media;
+mod progress;
 mod refresh;
 
 #[cfg(test)]
@@ -59,6 +61,7 @@ pub(crate) fn build_router(state: AppState) -> Router {
         .route("/api/items/{id}/archive", post(archive::recapture_archive))
         .route("/api/links/analyze", post(ingest::analyze_link))
         .route("/api/links/analyze-many", post(ingest::analyze_links))
+        .route("/api/jobs/stream", get(progress::job_stream))
         .route("/api/stats", get(library::stats))
         .route("/api/digest", get(library::digest))
         .route("/api/export/markdown", get(library::export_markdown))
