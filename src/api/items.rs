@@ -10,7 +10,10 @@ use crate::{
     error::ApiError,
     models::{HealthResponse, LinkItem, ListItemsQuery, UpdateItemRequest, UpdateStatusRequest},
     state::AppState,
-    store::{all_items, delete_item_by_id, find_item, update_item_metadata, update_item_status},
+    store::{
+        all_items, delete_item_by_id, find_item, mark_item_opened, update_item_metadata,
+        update_item_status,
+    },
 };
 
 use super::collection::{matches_filter, sort_items};
@@ -90,6 +93,20 @@ pub(super) async fn update_status(
         .await
         .map_err(ApiError::internal)?;
     get_item(State(state), Path(id)).await
+}
+
+pub(super) async fn mark_opened(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<LinkItem>, ApiError> {
+    let item = mark_item_opened(&state.store, &id).await.map_err(|error| {
+        if error.to_string().contains("item not found") {
+            ApiError::not_found("item not found")
+        } else {
+            ApiError::internal(error)
+        }
+    })?;
+    Ok(Json(item))
 }
 
 pub(super) async fn update_item(

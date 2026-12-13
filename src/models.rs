@@ -90,6 +90,10 @@ pub(crate) struct LinkItem {
     pub(crate) analysis_pending: bool,
     #[serde(default)]
     pub(crate) user_edited_at: Option<DateTime<Utc>>,
+    // When the item's detail page was last opened in the app. None means it
+    // has never been read; the app's home page surfaces those first.
+    #[serde(default)]
+    pub(crate) opened_at: Option<DateTime<Utc>>,
     pub(crate) status: String,
     pub(crate) created_at: DateTime<Utc>,
     pub(crate) updated_at: DateTime<Utc>,
@@ -249,6 +253,7 @@ pub(crate) fn test_item(id: &str, final_url: &str, title: &str) -> LinkItem {
         notes: String::new(),
         analysis_pending: false,
         user_edited_at: None,
+        opened_at: None,
         status: "active".to_string(),
         created_at: now,
         updated_at: now,

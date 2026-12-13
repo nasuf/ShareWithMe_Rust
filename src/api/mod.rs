@@ -52,6 +52,7 @@ pub(crate) fn build_router(state: AppState) -> Router {
                 .delete(items::delete_item),
         )
         .route("/api/items/{id}/status", patch(items::update_status))
+        .route("/api/items/{id}/opened", post(items::mark_opened))
         .route("/api/items/{id}/reanalyze", post(refresh::reanalyze_item))
         .route(
             "/api/items/{id}/refresh",

@@ -81,6 +81,7 @@ async fn force_refresh_cover_recovers_expired_remote_image_from_source_page() {
         notes: String::new(),
         analysis_pending: false,
         user_edited_at: None,
+        opened_at: None,
         status: "active".to_string(),
         created_at: now,
         updated_at: now,
@@ -575,6 +576,29 @@ async fn item_routes_cover_the_full_lifecycle() {
         .await
         .unwrap();
     assert_eq!(bad_status.status(), 400);
+
+    let before: serde_json::Value = api(reqwest::Method::GET, "/api/items/keep")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(before["opened_at"].is_null());
+    let opened: serde_json::Value = api(reqwest::Method::POST, "/api/items/keep/opened")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(opened["opened_at"].is_string());
+    assert_eq!(opened["updated_at"], before["updated_at"]);
+    let open_missing = api(reqwest::Method::POST, "/api/items/nope/opened")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(open_missing.status(), 404);
 
     let stats: serde_json::Value = api(reqwest::Method::GET, "/api/stats")
         .send()

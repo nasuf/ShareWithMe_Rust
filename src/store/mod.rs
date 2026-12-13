@@ -97,6 +97,18 @@ impl Store {
         Ok(())
     }
 
+    /// Records that the item was opened. Leaves `updated_at` alone so reading
+    /// an item never reorders the library.
+    async fn mark_item_opened(&self, id: &str) -> Result<LinkItem> {
+        let mut item = self
+            .find_item(id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("item not found"))?;
+        item.opened_at = Some(Utc::now());
+        self.save_item(item.clone()).await?;
+        Ok(item)
+    }
+
     async fn update_item_metadata(&self, id: &str, request: UpdateItemRequest) -> Result<LinkItem> {
         let mut item = self
             .find_item(id)
@@ -171,6 +183,10 @@ pub(crate) async fn delete_item_by_id(store: &Arc<Store>, id: &str) -> Result<bo
 
 pub(crate) async fn update_item_status(store: &Arc<Store>, id: &str, status: &str) -> Result<()> {
     store.update_item_status(id, status).await
+}
+
+pub(crate) async fn mark_item_opened(store: &Arc<Store>, id: &str) -> Result<LinkItem> {
+    store.mark_item_opened(id).await
 }
 
 pub(crate) async fn update_item_metadata(

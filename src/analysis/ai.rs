@@ -306,6 +306,7 @@ pub(crate) fn build_item(
         notes: analysis.notes,
         analysis_pending: false,
         user_edited_at: None,
+        opened_at: None,
         status: "active".to_string(),
         created_at: now,
         updated_at: now,
