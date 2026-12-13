@@ -136,6 +136,7 @@ fn content_refresh_preserves_user_edited_classification() {
     current.keywords = vec!["保留标签".to_string()];
     current.notes = "我的备注".to_string();
     current.user_edited_at = Some(Utc::now());
+    current.opened_at = Some(Utc::now());
     current.media = vec![crate::content::MediaAsset {
         kind: "image".to_string(),
         url: "https://example.com/image.jpg".to_string(),
@@ -156,6 +157,7 @@ fn content_refresh_preserves_user_edited_classification() {
     assert_eq!(updated.keywords, ["保留标签"]);
     assert_eq!(updated.notes, "我的备注");
     assert!(updated.user_edited_at.is_some());
+    assert!(updated.opened_at.is_some());
     assert_eq!(
         updated.media[0].cached_url.as_deref(),
         Some("/media/asset-stable-0.jpg")
@@ -172,6 +174,7 @@ fn reanalysis_preserves_user_edited_classification() {
     current.keywords = vec!["保留标签".to_string()];
     current.notes = "我的备注".to_string();
     current.user_edited_at = Some(Utc::now());
+    current.opened_at = Some(Utc::now());
     let created_at = current.created_at;
 
     let fresh = test_analysis_item("新摘要", "新自动分类", vec!["新自动标签"]);
@@ -185,6 +188,7 @@ fn reanalysis_preserves_user_edited_classification() {
     assert_eq!(updated.keywords, ["保留标签"]);
     assert_eq!(updated.notes, "我的备注");
     assert!(updated.user_edited_at.is_some());
+    assert!(updated.opened_at.is_some());
 }
 
 #[test]
@@ -410,6 +414,8 @@ fn duplicate_merge_keeps_owner_content_and_users_edits() {
     duplicate.user_edited_at = Some(Utc::now());
     duplicate.status = "favorite".to_string();
     duplicate.created_at = owner.created_at - chrono::Duration::days(1);
+    let opened = Utc::now();
+    duplicate.opened_at = Some(opened);
 
     let merged = merge_duplicate_into(owner, &duplicate);
 
@@ -420,6 +426,7 @@ fn duplicate_merge_keeps_owner_content_and_users_edits() {
     assert_eq!(merged.notes, "我的备注");
     assert_eq!(merged.status, "favorite");
     assert_eq!(merged.created_at, duplicate.created_at);
+    assert_eq!(merged.opened_at, Some(opened));
 }
 
 #[tokio::test]

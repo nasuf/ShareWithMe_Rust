@@ -180,6 +180,8 @@ pub(super) fn merge_duplicate_into(mut owner: LinkItem, duplicate: &LinkItem) ->
     if owner.status == "active" && duplicate.status != "active" {
         owner.status = duplicate.status.clone();
     }
+    // Opened on either copy means it has been read.
+    owner.opened_at = owner.opened_at.max(duplicate.opened_at);
     owner.created_at = owner.created_at.min(duplicate.created_at);
     owner.updated_at = Utc::now();
     owner
@@ -238,6 +240,7 @@ pub(super) fn merge_reanalyzed_item(current: LinkItem, mut fresh: LinkItem) -> L
     fresh.archive = current.archive;
     fresh.created_at = current.created_at;
     fresh.status = current.status;
+    fresh.opened_at = current.opened_at;
     fresh.user_edited_at = current.user_edited_at;
     if current.user_edited_at.is_some() {
         fresh.category = current.category;
@@ -265,6 +268,7 @@ pub(super) fn merge_refreshed_item(current: LinkItem, mut fresh: LinkItem) -> Li
     fresh.source_app = current.source_app;
     fresh.created_at = current.created_at;
     fresh.status = current.status;
+    fresh.opened_at = current.opened_at;
     fresh.user_edited_at = current.user_edited_at;
     if current.user_edited_at.is_some() {
         fresh.category = current.category;

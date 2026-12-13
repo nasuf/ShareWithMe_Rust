@@ -22,12 +22,11 @@ pub(super) fn identity(_url: &Url, segments: &[&str]) -> Option<(String, String)
     let mid = match segments {
         [marker, id, ..] if matches!(*marker, "status" | "detail") => to_mid(id)?,
         [_, "status", id, ..] => to_mid(id)?,
-        [first, id, ..] if !matches!(*first, "u" | "n" | "p" | "ajax" | "tv" | "l") => {
-            if first.chars().all(|ch| ch.is_ascii_digit()) {
-                to_mid(id)?
-            } else {
-                return None;
-            }
+        [first, id, ..]
+            if !matches!(*first, "u" | "n" | "p" | "ajax" | "tv" | "l")
+                && first.chars().all(|ch| ch.is_ascii_digit()) =>
+        {
+            to_mid(id)?
         }
         _ => return None,
     };
