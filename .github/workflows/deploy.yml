@@ -81,8 +81,15 @@ jobs:
       - name: Upload release bundle
         run: |
           set -euo pipefail
-          ssh "${{ secrets.RACKNERD_USER }}@${{ secrets.RACKNERD_HOST }}" "mkdir -p '${APP_DIR}'"
-          rsync -az --delete --exclude '.env' --exclude 'media/' dist/ "${{ secrets.RACKNERD_USER }}@${{ secrets.RACKNERD_HOST }}:${APP_DIR}/"
+          remote="${{ secrets.RACKNERD_USER }}@${{ secrets.RACKNERD_HOST }}"
+          ssh "$remote" "mkdir -p '${APP_DIR}/tools' '${APP_DIR}/schema'"
+          # APP_DIR is shared with other projects on the server, so only this
+          # project's own files are written, and --delete only ever runs inside
+          # the subdirectories this project owns. Never sync dist/ onto APP_DIR
+          # itself with --delete: that removes everything else in it.
+          rsync -az dist/sharewithme-backend dist/package.json dist/package-lock.json "$remote:${APP_DIR}/"
+          rsync -az --delete dist/tools/ "$remote:${APP_DIR}/tools/"
+          rsync -az --delete dist/schema/ "$remote:${APP_DIR}/schema/"
 
       - name: Install service and restart
         env:
